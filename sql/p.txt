@@ -1,0 +1,390 @@
+<?php  
+require '../config.php';
+date_default_timezone_set('America/La_Paz');
+session_start();
+
+if (!isset($_SESSION['usuario']) || $_SESSION['usuario']['rol'] !== 'usuario') {
+    header('Location: ../login.php');
+    exit;
+}
+
+$mensaje = '';
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['registrar'])) {
+    $usuario_id = $_SESSION['usuario']['id'] ?? 0;
+
+    // Validar que el usuario exista en la base
+    $stmtValidUser = $conn->prepare("SELECT id FROM usuarios WHERE id = ?");
+    $stmtValidUser->bind_param("i", $usuario_id);
+    $stmtValidUser->execute();
+    $resValidUser = $stmtValidUser->get_result();
+
+    if ($resValidUser->num_rows === 0) {
+        die("❌ Usuario no válido o no existe en la base de datos.");
+    }
+
+    $nombre = strtoupper(trim($_POST['nombre'] ?? ''));
+    $apellido = strtoupper(trim($_POST['apellido'] ?? ''));
+    $nombre_completo = $nombre . ' ' . $apellido;
+
+    $carnet = preg_replace('/\D/', '', $_POST['carnet'] ?? '');
+    $lugar_nombre = strtoupper(trim($_POST['lugar'] ?? ''));
+    $celular = preg_replace('/\D/', '', $_POST['celular'] ?? '');
+    $correo = strtolower(trim($_POST['correo'] ?? ''));
+
+    $tipo_vehiculo = $_POST['tipo_vehiculo'] ?? '';
+    $placa = strtoupper(trim($_POST['placa'] ?? ''));
+    $color = strtoupper(trim($_POST['color'] ?? ''));
+    $color_otro = strtoupper(trim($_POST['color_otro'] ?? ''));
+
+    $tipo_pago = $_POST['tipo_pago'] ?? '';
+    $tipo_servicio = $_POST['tipo_servicio'] ?? '';
+    $piso = intval($_POST['piso'] ?? 0);
+    $duracion_nombre = $_POST['duracion'] ?? '';
+    $lugar_id = intval($_POST['espacio'] ?? 0);
+
+    if ($color === 'OTRO' && $color_otro) {
+        $color = $color_otro;
+    }
+
+    if (
+        !$nombre || !$apellido || !$carnet || !$lugar_nombre || !$celular || !$correo ||
+        !filter_var($correo, FILTER_VALIDATE_EMAIL) || !str_ends_with($correo, '@gmail.com') ||
+        !in_array($tipo_vehiculo, ['auto', 'moto']) || !$placa || !$color ||
+        !in_array($tipo_pago, ['efectivo', 'qr']) ||
+        !in_array($tipo_servicio, ['alojamiento', 'temporal']) ||
+        $piso <= 0 || !$duracion_nombre || $lugar_id <= 0
+    ) {
+        $mensaje = "❌ Por favor completa todos los campos correctamente.";
+    } else {
+        // 1. Insertar cliente
+        $stmtCliente = $conn->prepare("INSERT INTO clientes (usuario_id, nombre, documento, correo, telefono) VALUES (?, ?, ?, ?, ?)");
+        $stmtCliente->bind_param("issss", $usuario_id, $nombre_completo, $carnet, $correo, $celular);
+        
+        if (!$stmtCliente->execute()) {
+            $mensaje = "❌ Error al insertar cliente: " . $stmtCliente->error;
+        } else {
+            $cliente_id = $stmtCliente->insert_id;
+
+            // 2. Obtener ID del plan por nombre
+            $stmtPlan = $conn->prepare("SELECT id FROM planes WHERE nombre = ?");
+            $stmtPlan->bind_param("s", $duracion_nombre);
+            $stmtPlan->execute();
+            $resPlan = $stmtPlan->get_result();
+            $plan_id = $resPlan->fetch_assoc()['id'] ?? null;
+
+            if (!$plan_id) {
+                $mensaje = "❌ Plan no encontrado. Verifica la duración seleccionada.";
+            } else {
+                // 3. Insertar registro
+                $fecha_entrada = date('Y-m-d H:i:s');
+                $stmtReg = $conn->prepare("INSERT INTO registros 
+                    (usuario_id, cliente_id, lugar_id, plan_id, fecha_entrada, estado, estado_pago, metodo_pago)
+                    VALUES (?, ?, ?, ?, ?, 'activo', 'pendiente', ?)");
+                $stmtReg->bind_param("iiiiss", $usuario_id, $cliente_id, $lugar_id, $plan_id, $fecha_entrada, $tipo_pago);
+                
+                if (!$stmtReg->execute()) {
+                    $mensaje = "❌ Error al registrar entrada: " . $stmtReg->error;
+                } else {
+                    // 4. Marcar lugar como ocupado
+                    $stmtLugar = $conn->prepare("UPDATE lugares SET estado = 'ocupado' WHERE id = ?");
+                    $stmtLugar->bind_param("i", $lugar_id);
+                    $stmtLugar->execute();
+
+                    $mensaje = "✅ Cliente registrado correctamente. Estado: PENDIENTE.";
+                }
+            }
+        }
+    }
+}
+
+$pisos = $conn->query("SELECT id, nombre FROM pisos ORDER BY id");
+?>
+
+
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>Registro de Cliente y Vehículo</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+<style>
+    body {
+        background-color: #0d1b2a;
+        color: #fff;
+        font-family: 'Segoe UI', sans-serif;
+    }
+    h2 {
+        text-align: center;
+        margin-bottom: 20px;
+        font-weight: bold;
+        color: #00d9ff;
+    }
+    .form-section {
+        background-color: #1b263b;
+        padding: 20px;
+        border-radius: 10px;
+        margin-bottom: 20px;
+        box-shadow: 0 3px 8px rgba(0,0,0,0.5);
+    }
+    label { font-weight: bold; color: #f1f1f1; }
+    .form-control, .form-select {
+        background-color: #0d1b2a;
+        color: #fff;
+        border: 1px solid #4cc9f0;
+    }
+    .btn-success { background-color: #2a9d8f; border: none; }
+    .btn-warning { background-color: #e9c46a; color: #000; border: none; }
+    .btn-danger { background-color: #e76f51; border: none; }
+    .btn-secondary { background-color: #264653; border: none; }
+    .btn:hover { opacity: 0.9; }
+    #color_otro_field { display: none; }
+</style>
+</head>
+<body>
+<?php include 'navbar.php'; ?>
+<div class="container my-4">
+    <h2>🚗 Registro de Cliente y Vehículo</h2>
+    <?php if ($mensaje): ?>
+        <div class="alert alert-info text-center"><?= htmlspecialchars($mensaje) ?></div>
+    <?php endif; ?>
+
+    <div class="row">
+        <div class="col-lg-4">
+            <div class="form-section">
+                <h5>📜 Información</h5>
+                <ul>
+                    <li>Datos en MAYÚSCULAS</li>
+                    <li>Carnet y Celular: solo números</li>
+                    <li>Correo obligatorio: @gmail.com</li>
+                    <li>Instancia: PENDIENTE</li>
+                </ul>
+                <p class="text-muted small">Hora Bolivia: Automática</p>
+            </div>
+        </div>
+
+        <div class="col-lg-8">
+            <form method="POST" id="registroForm">
+                <input type="hidden" name="registrar" value="1">
+
+                <!-- Datos Personales -->
+                <div class="form-section">
+                    <h5>📋 Datos Personales</h5>
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <label>Nombre*</label>
+                            <input type="text" name="nombre" class="form-control text-uppercase" required>
+                        </div>
+                        <div class="col-md-6">
+                            <label>Apellido*</label>
+                            <input type="text" name="apellido" class="form-control text-uppercase" required>
+                        </div>
+                        <div class="col-md-6">
+                            <label>Carnet (CI)*</label>
+                            <input type="text" name="carnet" pattern="\d*" class="form-control" required>
+                        </div>
+                        <div class="col-md-6">
+                            <label>Lugar*</label>
+                            <input type="text" name="lugar" id="lugar" class="form-control text-uppercase" required>
+                        </div>
+                        <div class="col-md-6">
+                            <label>Celular*</label>
+                            <input type="text" name="celular" pattern="\d{8}" maxlength="8" class="form-control" required>
+                        </div>
+                        <div class="col-md-6">
+                            <label>Correo*</label>
+                            <input type="email" name="correo" class="form-control" placeholder="ejemplo@gmail.com" required>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Datos Vehículo -->
+                <div class="form-section">
+                    <h5>🚘 Datos del Vehículo</h5>
+                    <div class="row g-3">
+                        <div class="col-md-4">
+                            <label>Tipo Vehículo*</label>
+                            <select name="tipo_vehiculo" class="form-select" required>
+                                <option value="">-- Seleccionar --</option>
+                                <option value="auto">Auto</option>
+                                <option value="moto">Moto</option>
+                            </select>
+                        </div>
+                        <div class="col-md-4">
+                            <label>Placa*</label>
+                            <input type="text" name="placa" class="form-control text-uppercase" required>
+                        </div>
+                        <div class="col-md-4">
+                            <label>Color*</label>
+                            <select name="color" id="color" class="form-select" onchange="toggleColorOtro(this.value)" required>
+                                <option value="">-- Seleccionar --</option>
+                                <option>ROJO</option><option>NEGRO</option><option>BLANCO</option>
+                                <option>AZUL</option><option>GRIS</option><option>OTRO</option>
+                            </select>
+                            <input type="text" name="color_otro" id="color_otro_field" class="form-control mt-2 text-uppercase" placeholder="Especificar color">
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Servicio -->
+                <div class="form-section">
+                    <h5>⚙️ Configuración del Servicio</h5>
+                    <div class="row g-3">
+                        <div class="col-md-4">
+                            <label>Tipo Servicio*</label>
+                            <select id="tipo_servicio" name="tipo_servicio" class="form-select" required>
+                                <option value="alojamiento">Alojamiento</option>
+                                <option value="temporal">Temporal</option>
+                            </select>
+                        </div>
+                        <div class="col-md-4">
+                            <label>Duración*</label>
+                            <select id="duracion" name="duracion" class="form-select" required></select>
+                        </div>
+                        <div class="col-md-4">
+                            <label>Tipo Pago*</label>
+                            <select name="tipo_pago" class="form-select" required>
+                                <option value="efectivo">Efectivo</option>
+                                <option value="qr">QR</option>
+                            </select>
+                        </div>
+                        <div class="col-md-4">
+                            <label>Piso*</label>
+                            <select name="piso" id="piso" class="form-select" required>
+                                <option value="">-- Seleccionar --</option>
+                                <?php while ($p = $pisos->fetch_assoc()): ?>
+                                    <option value="<?= $p['id'] ?>"><?= htmlspecialchars($p['nombre']) ?></option>
+                                <?php endwhile; ?>
+                            </select>
+                        </div>
+                        <div class="col-md-4">
+                            <label>Espacio*</label>
+                            <select name="espacio" id="espacio" class="form-select" required>
+                                <option value="">-- Seleccionar Piso Primero --</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Botones -->
+                <div class="text-center mt-4">
+                    <button type="submit" class="btn btn-success me-2">✔ Registrar</button>
+                    <button type="reset" class="btn btn-secondary me-2">🧹 Limpiar</button>
+                    <button type="button" class="btn btn-warning" data-bs-toggle="modal" data-bs-target="#modalCobrar">💰 Cobrar</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<!-- Modal QR -->
+<div class="modal fade" id="modalCobrar" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content bg-dark">
+      <div class="modal-header">
+        <h5 class="modal-title text-white">Pago con QR</h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body text-center">
+        <img src="../assets/qr.png" class="img-fluid rounded" alt="QR de pago">
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+const duraciones = {
+    alojamiento: ['DIARIO','SEMANAL','MENSUAL'],
+    temporal: ['1 HORA','3 HORAS','5 HORAS']
+};
+
+// Cambia duración según el tipo de servicio
+document.getElementById('tipo_servicio').addEventListener('change', e => {
+    const duracionSel = document.getElementById('duracion');
+    duracionSel.innerHTML = '';
+    duraciones[e.target.value].forEach(d => {
+        const opt = document.createElement('option');
+        opt.textContent = d;
+        opt.value = d;
+        duracionSel.appendChild(opt);
+    });
+});
+// Inicializar duración al cargar
+document.getElementById('tipo_servicio').dispatchEvent(new Event('change'));
+
+// Mostrar campo de color "otro"
+function toggleColorOtro(value) {
+    const field = document.getElementById('color_otro_field');
+    if (value === 'OTRO') {
+        field.style.display = 'block';
+        field.setAttribute('required', 'required');
+    } else {
+        field.style.display = 'none';
+        field.removeAttribute('required');
+        field.value = '';
+    }
+}
+
+// Cargar los espacios del piso seleccionado
+document.getElementById('piso').addEventListener('change', async function() {
+    const pisoId = this.value;
+    const espacioSelect = document.getElementById('espacio');
+    espacioSelect.innerHTML = '<option>Cargando...</option>';
+
+    if (!pisoId) {
+        espacioSelect.innerHTML = '<option value="">-- Seleccionar Piso Primero --</option>';
+        return;
+    }
+
+    try {
+        const resp = await fetch(`get_espacios_combo.php?piso_id=${encodeURIComponent(pisoId)}`);
+        if (!resp.ok) throw new Error('Error al cargar espacios');
+        const espacios = await resp.json();
+
+        espacioSelect.innerHTML = '';
+        if (!Array.isArray(espacios) || espacios.length === 0) {
+            espacioSelect.innerHTML = '<option value="">No hay espacios disponibles</option>';
+            return;
+        }
+
+        espacios.forEach(e => {
+            const option = document.createElement('option');
+            option.value = e.id;
+            option.textContent = `#${e.numero} (${e.estado})`;
+            espacioSelect.appendChild(option);
+        });
+    } catch (error) {
+        espacioSelect.innerHTML = '<option value="">Error al cargar espacios</option>';
+        console.error(error);
+    }
+});
+
+// Obtener info adicional del espacio seleccionado
+document.getElementById('espacio').addEventListener('change', async function () {
+    const lugarId = this.value;
+    if (!lugarId) return;
+
+    try {
+        const resp = await fetch(`get_lugar_info.php?lugar_id=${encodeURIComponent(lugarId)}`);
+        if (!resp.ok) throw new Error('Error al obtener info del lugar');
+        const data = await resp.json();
+
+        // Si necesitas hacer algo con los datos del lugar:
+        console.log("Lugar seleccionado:", data);
+        // Ejemplo: actualizar el piso automáticamente si cambia
+        if (data && data.piso_id) {
+            const pisoSelect = document.getElementById('piso');
+            if (pisoSelect.value !== data.piso_id.toString()) {
+                pisoSelect.value = data.piso_id;
+            }
+        }
+
+    } catch (e) {
+        console.error(e);
+    }
+});
+</script>
+
+</body>
+</html>
